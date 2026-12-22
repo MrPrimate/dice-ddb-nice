@@ -1,0 +1,20 @@
+{
+  "name": "dice-ddb-nice",
+  "version": "0.0.1",
+  "description": "Standalone Foundry VTT module for rolling downloaded D&D Beyond dice sets in any game system.",
+  "author": "MrPrimate",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MrPrimate/dice-ddb-nice.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MrPrimate/ddb-importer/issues"
+  },
+  "homepage": "https://github.com/MrPrimate/ddb-importer",
+  "scripts": {
+    "build:manifest": "node ./tools/build-module-json.mjs > module.json",
+    "package": "node ./tools/package.mjs"
+  }
+}

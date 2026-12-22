@@ -1,0 +1,52 @@
+{
+  "id": "dice-ddb-nice",
+  "title": "Dice DDB Nice!",
+  "description": "Rolls the D&D Beyond dice sets you have downloaded with DDB Importer in Dice So Nice or Polyhedron, with their own models, materials, animations and sounds, in any game system. Downloading dice needs DDB Importer; when DDB Importer is active this module does nothing, as DDB Importer shows the dice itself.",
+  "version": "VERSION",
+  "download": "https://github.com/REPOSITORY/releases/download/VERSION/dice-ddb-nice.zip",
+  "manifest": "https://github.com/REPOSITORY/releases/download/latest/module.json",
+  "readme": "https://github.com/REPOSITORY/blob/main/README.md",
+  "changelog": "https://github.com/REPOSITORY/blob/main/CHANGELOG.md",
+  "url": "https://github.com/MrPrimate/ddb-importer",
+  "license": "MIT License",
+  "authors": [
+    {
+      "name": "MrPrimate",
+      "email": "jack@mrprimate.co.uk",
+      "url": "https://docs.ddb.mrprimate.co.uk",
+      "patreon": "https://www.patreon.com/MrPrimate",
+      "discord": "https://discord.gg/WzPuRuDJVP"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14.367",
+    "verified": "14.367",
+    "maximum": 14
+  },
+  "esmodules": [
+    "standalone.mjs"
+  ],
+  "styles": [
+    "styles/dsn-features.css",
+    "styles/picker.css"
+  ],
+  "relationships": {
+    "recommends": [
+      {
+        "id": "dice-so-nice",
+        "type": "module",
+        "reason": "Rolls the D&D Beyond dice sets in Dice So Nice."
+      },
+      {
+        "id": "polyhedron-3d-dice",
+        "type": "module",
+        "reason": "Rolls the D&D Beyond dice sets in Polyhedron."
+      },
+      {
+        "id": "lib-wrapper",
+        "type": "module",
+        "reason": "Needed for the Dice So Nice integration features."
+      }
+    ]
+  }
+}
