@@ -10,6 +10,7 @@ import {
   featureEnabled,
   setFeatures,
   activeFeatures,
+  describeFeature,
   integrationInstalled,
 } from "./dsn-wrappers.mjs";
 
@@ -42,7 +43,7 @@ export class DiceSettingsConfig extends HandlebarsApplicationMixin(ApplicationV2
       installed: integrationInstalled(),
       toneMapping: !!getSetting("toneMapping"),
       effectModelScale: Number(getSetting("effectModelScale") ?? 1),
-      features: FEATURES.map((f) => ({
+      features: FEATURES.map(describeFeature).map((f) => ({
         ...f,
         enabled: featureEnabled(f.id),
         active: active.has(f.id),

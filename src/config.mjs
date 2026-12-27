@@ -63,6 +63,12 @@ export const registerMenu = (key, data) => game.settings.registerMenu(HOST.modul
 export const getSetting = (key) => game.settings.get(HOST.moduleId, settingKey(key));
 export const setSetting = (key, value) => game.settings.set(HOST.moduleId, settingKey(key), value);
 
+/**
+ * Whether this user has Foundry's photosensitive mode on. DDB dice then only play their sounds: no
+ * animations, particles or sibling models (crit creatures). DSN 7 treats its own effects so.
+ */
+export const photosensitive = () => !!game.settings?.get("core", "photosensitiveMode");
+
 // Polyhedron, the other 3D dice module the sets can be sent to (polyhedron.mjs).
 export const POLYHEDRON_ID = "polyhedron-3d-dice";
 /** Whether Polyhedron is active in this world. */

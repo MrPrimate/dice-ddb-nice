@@ -8,6 +8,12 @@ import { log } from "./log.mjs";
 
 export const stats = { pass: 0, fail: 0, failures: [] };
 
+/**
+ * A die Dice So Nice shows without its result (a roll hidden from this player), drawn as a standard
+ * die. It carries the real result, which no effect of the set may give away.
+ */
+export const isGhost = (dicemesh) => !!dicemesh?.options?.ghost;
+
 // DSN's forced value for a die, in the units of the shape's faceValues.
 export function expectedValue(dicemesh) {
   let v = parseInt(dicemesh.forcedResult ?? dicemesh.result);

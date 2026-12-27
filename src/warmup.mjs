@@ -88,7 +88,10 @@ export async function warmDice(dice3d, isDdb) {
         const mesh = await dice3d.DiceFactory.create(renderer.scopedTextureCache, type, appearance);
         if (!mesh) continue;
         await texturesIn(mesh);
-        if (renderer.compileAsync) await renderer.compileAsync(mesh, camera, scene.scene);
+        // DSN 7 compiles twice, for the target its board draws in: a shader edited by a system only
+        // gets the edits on its second compile there.
+        if (scene.prepare) await scene.prepare([mesh]);
+        else if (renderer.compileAsync) await renderer.compileAsync(mesh, camera, scene.scene);
         else renderer.compile(mesh, camera, scene.scene);
         count++;
       } catch (err) {

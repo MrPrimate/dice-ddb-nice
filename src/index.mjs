@@ -2,7 +2,7 @@
 // (ddb-importer, the standalone dice-ddb-nice module, or the dice-ddb-nice prototype) calls
 // startDdbDice in its init hook; nothing runs on import. See README.md.
 
-import { HOST, STYLESHEETS, configure, getSetting, environmentUrls, asset } from "./config.mjs";
+import { HOST, STYLESHEETS, configure, getSetting, photosensitive, environmentUrls, asset } from "./config.mjs";
 import { DSN, loadDsnApi } from "./dsn-api.mjs";
 import { DIE_TYPES, REMOVAL_TRIGGERS, systemId, listRegistrySets, fetchColliders } from "./sets.mjs";
 import { loadManifest } from "./manifest.mjs";
@@ -10,10 +10,10 @@ import { TextureBank } from "./three.mjs";
 import {
   applyDdbMaterial,
   patchShader,
+  undoToneMapping,
   setDieResult,
   resultTop,
   scaleAttenuation,
-  syncLights,
   startLiquidWobble,
   startDissolve,
   loadPhysicalClass,
@@ -24,7 +24,7 @@ import {
   BLOOM_LEVEL,
 } from "./material.mjs";
 import { registerShapes, shapeName, colliderKey, DDB_TO_DSN_SCALE } from "./layouts.mjs";
-import { makeResultChecker, verifyFaces, stats, expectedValue } from "./verify.mjs";
+import { makeResultChecker, verifyFaces, stats, expectedValue, isGhost } from "./verify.mjs";
 import {
   playTriggerSounds, playTriggerAnimations, triggersFor, removalTriggersFor, ownMaterial, expandAnimations, ddbValue,
   chainedTriggers, MAX_TRIGGER_CHAIN,
@@ -41,10 +41,10 @@ import {
 import { installSfx, installHoldSfx, queueHold } from "./sfx.mjs";
 import { prepareModel, applyResultPose } from "./model-prep.mjs";
 import { dieClipNames, keepDieClips, hasResultClips, dieClipTimeLeft } from "./die-clips.mjs";
-import { installWrappers, featureEnabled, removeDdbDie } from "./dsn-wrappers.mjs";
+import { installWrappers, featureEnabled, registerImpactSounds, removeDdbDie } from "./dsn-wrappers.mjs";
 import { addTick, markBusy, busyFor } from "./ticker.mjs";
 import { playParticles, stopParticles, sweepParticles } from "./particles.mjs";
-import { showResultLabel, removeResultLabel } from "./result-label.mjs";
+import { showResultLabel, removeResultLabel, sweepResultLabels } from "./result-label.mjs";
 import { registerSettings, getEnabledSets } from "./settings.mjs";
 import { DdbDicePicker } from "./picker/picker.mjs";
 import { DiceSettingsConfig } from "./dsn-features.mjs";
@@ -128,7 +128,7 @@ export function startDdbDice(options = {}) {
   return api;
 }
 
-// systemId -> { set, manifest, infos: Map(die -> dieInfo), bank, shapes }
+// systemId -> { set, manifest, infos: Map(die -> dieInfo), bank, shapes, system }
 const registry = new Map();
 
 // Transmissive DDB materials must be MeshPhysicalMaterial. The glTF gives standard ones and DSN
@@ -142,6 +142,7 @@ const ddbDiceSystemClass = () => (DdbDiceSystem ??= class extends DSN.DiceSystem
   }
 
   processMaterial(type, material, appearance) {
+    if (appearance?.isGhost) return super.processMaterial(type, material, appearance);
     return super.processMaterial(
       type,
       physicalFor(material, this.ddbInfos.get(type)?.materialFor(material.name)),
@@ -231,12 +232,53 @@ function onModelLoaded(preset) {
   // A texture that fails here fails again, and is reported, when a material asks for it.
   if (info0) for (const url of info0.textureUrls) entry.bank.get(url).catch(() => undefined);
   if (info0) preloadSiblings(info0);
+  registerImpactSounds(game.dice3d, preset.system, entry);
+}
+
+// DSN 7 draws a die's picture once (the dice pack list, renderDieImage) as soon as its model is
+// loaded, and keeps it for the session. A DDB die's textures are not in its model: on a slow
+// connection they come later and the picture is of a blank die. So our own presets count as loaded
+// once the textures are in too, or after this long (a roll waits for it as well). Only the presets
+// we made are touched, not DSN's class.
+const TEXTURES_WAIT_MS = 5000;
+function loadTexturesWithModel(preset, info, bank) {
+  if (!preset || typeof game.dice3d?.renderDieImage !== "function") return;
+  const loadModel = preset.loadModel;
+  let current = null; // DSN's load in hand (it starts a new one after a failure)
+  let textured = null;
+  let hasModel = preset.modelLoaded;
+  let hasTextures = hasModel;
+  Object.defineProperty(preset, "modelLoaded", {
+    configurable: true,
+    enumerable: true,
+    get: () => hasModel && hasTextures,
+    set: (loaded) => {
+      hasModel = loaded;
+    },
+  });
+  preset.loadModel = function (...args) {
+    const model = loadModel.apply(this, args);
+    if (!model?.then) return model;
+    if (model !== current) {
+      current = model;
+      textured = model.then(async (gltf) => {
+        if (!gltf) return gltf;
+        // a texture that fails is reported when a material asks for it
+        const textures = Promise.allSettled(info.textureUrls.map((url) => bank.get(url)));
+        await Promise.race([textures, new Promise((resolve) => setTimeout(resolve, TEXTURES_WAIT_MS))]);
+        hasTextures = true;
+        return gltf;
+      });
+    }
+    return textured; // the same promise for the same load: DSN's settings preview compares them
+  };
 }
 
 // DDB's triggers on one die: its own sounds, animations and particles, and its sibling models',
 // then the animations started (chainedTriggers).
 function fireTriggers(dicemesh, info, bank, triggers, value, { sounds = true } = {}, depth = 0) {
   if (sounds) playTriggerSounds(info, triggers);
+  if (photosensitive()) return;
   const started = playTriggerAnimations(dicemesh, info, triggers, value);
   playParticles(dicemesh, info, bank, triggers, value);
   started.push(...fireSiblingTriggers(dicemesh, triggers, value));
@@ -253,6 +295,7 @@ function removeDie(mesh, info, bank, value, triggers = removalTriggersFor(mesh.n
   mesh.userData.ddbRemoved = true;
   stopParticles(mesh);
   removeResultLabel(mesh);
+  if (photosensitive()) return;
   fireTriggers(mesh, info, bank, triggers, value, { sounds: false });
   startDissolve(mesh, ownMaterial, addTick);
 }
@@ -261,6 +304,26 @@ function removeDie(mesh, info, bank, value, triggers = removalTriggersFor(mesh.n
 const effectsLeft = (mesh) => Math.max(busyFor(mesh), siblingTimeLeft(mesh));
 // Seconds left of the animations DSN's hide waits for: sibling models and the die's own clips.
 const animationTimeLeft = (mesh) => Math.max(siblingTimeLeft(mesh), dieClipTimeLeft(mesh));
+
+/**
+ * Keeps DSN drawing a settled die until `shown` is done and a few frames more. DSN can stop at the
+ * result, before the die's result pose, number glow or label was ever drawn.
+ */
+function drawUntil(dicemesh, shown) {
+  let pending = true, waited = 0, drawn = 0;
+  shown.catch((err) => log.warn("result label", err)).finally(() => (pending = false));
+  addTick(dicemesh, (dt) => {
+    waited += dt;
+    if (!pending) drawn += dt;
+    return pending ? waited < 5 : drawn < 0.3;
+  });
+}
+
+/** What dice that are gone left in DSN's scene itself, not under the die. */
+function sweep(scene) {
+  sweepParticles(scene);
+  sweepResultLabels(scene);
+}
 
 // --- DSN special effects (sfx.mjs) ---
 
@@ -338,7 +401,7 @@ async function playEffect(mesh, systemId, kind, variant, { muted = false } = {})
   const own = registry.get(mesh?.userData?.system);
   const entry = systemId ? registry.get(systemId) : own;
   const type = mesh?.notation?.type;
-  if (!entry || !type || !mesh.parent) return false;
+  if (!entry || !type || !mesh.parent || isGhost(mesh) || photosensitive()) return false;
   const rolled = expectedValue(mesh);
   const value = kind === "maxRoll" ? faces(type) : kind === "minRoll" ? 1 : rolled;
   const triggers = sfxTriggers(kind, type, value, variant);
@@ -500,23 +563,30 @@ function register(dice3d, data, chosen, colliders) {
       }
       const urls = [...infos.values()].flatMap((i) => i.textureUrls);
       const bank = new TextureBank(dice3d, urls);
-      registry.set(id, { set, manifest, infos, bank, shapes });
-
       const system = new (ddbDiceSystemClass())(id, set.name, "default", "D&D Beyond", infos);
+      registry.set(id, { set, manifest, infos, bank, shapes, system });
+
       // Called once per distinct material of the die's model, with DSN's clone of it (glTF name kept).
-      system.registerProcessMaterialCallback((diceType, material) => {
+      // A ghost die is DSN's standard one, with its own question mark textures: it keeps its material.
+      system.registerProcessMaterialCallback((diceType, material, appearance) => {
         const info = infos.get(diceType);
-        if (info) applyDdbMaterial(material, info.materialFor(material.name), bank);
+        if (info && !appearance?.isGhost) applyDdbMaterial(material, info.materialFor(material.name), bank);
       });
-      system.registerBeforeShaderCompileCallback((shader, material) => patchShader(shader, material));
+      system.registerBeforeShaderCompileCallback((shader, material) => {
+        patchShader(shader, material);
+        undoToneMapping(shader, material);
+      });
       const checkResult = makeResultChecker(shapes);
       // A die enters the throw: DDB's rollBegin (sounds, particles).
       system.on(DSN.DiceSystem.DICE_EVENT_TYPE.SPAWN, (event) => {
         const dicemesh = event.dice;
         const info = infos.get(dicemesh?.notation?.type);
-        if (!info) return;
+        if (!info || isGhost(dicemesh)) return;
         scaleAttenuation(dicemesh);
-        syncLights(game.dice3d?.box?.diceScene);
+        if (photosensitive()) {
+          fireTriggers(dicemesh, info, bank, ["rollBegin"]);
+          return;
+        }
         startLiquidWobble(dicemesh, ownMaterial, addTick);
         const type = dicemesh.notation.type;
         attachSiblings(dicemesh, {
@@ -532,19 +602,20 @@ function register(dice3d, data, chosen, colliders) {
         });
       });
       system.on(DSN.DiceSystem.DICE_EVENT_TYPE.RESULT, (event) => {
-        checkResult(event);
         const dicemesh = event.dice;
+        if (isGhost(dicemesh)) return;
+        checkResult(event);
         const type = dicemesh?.notation?.type;
         const info = infos.get(type);
         const value = expectedValue(dicemesh);
         if (dicemesh && value) {
           setDieResult(dicemesh, value, ownMaterial, resultTop(shapes.dice[type], type, value));
-          applyResultPose(dicemesh, value);
+          applyResultPose(dicemesh, ddbValue(type, value));
         }
         if (info) {
           fireTriggers(dicemesh, info, bank, triggersFor(type, value), value);
           settleSiblings(dicemesh);
-          showResultLabel(dicemesh, info, bank, value);
+          drawUntil(dicemesh, showResultLabel(dicemesh, info, bank));
         }
       });
       dice3d.addSystem(system, "default");
@@ -561,6 +632,7 @@ function register(dice3d, data, chosen, colliders) {
           modelFile: info.modelUrl,
           system: id,
         }, shapeNames[die]);
+        loadTexturesWithModel(system.dice.get(die), info, bank);
       }
       log.debug(`registered ${set.name} (${id}): ${[...infos.keys()].join(", ")}`);
     }
@@ -578,14 +650,21 @@ function register(dice3d, data, chosen, colliders) {
         removeDie(mesh, info, entry.bank, value);
       },
       busy: effectsLeft,
-      cleared: (box) => sweepParticles(box.scene),
+      cleared: (box) => sweep(box.scene),
     };
     // DSN method wrappers (libWrapper), each behind a switch in the integration settings menu.
     installWrappers({ registry, ...on });
     installSfx(dice3d, { sets: setsWithEffect, play: playEffect, busy: effectsLeft });
     installHoldSfx(dice3d, { timeLeft: animationTimeLeft, busy: effectsLeft, remove: removeDdbDie });
-    // Safety net for particles left behind when the removal wrappers are switched off.
-    Hooks.on("diceSoNiceRollStart", () => sweepParticles(game.dice3d?.box?.scene));
+    // DSN 7: a die leaves the table, also one the removal wrappers do not see (persistent dice). What
+    // it has in the scene itself, not under the die, goes with it. The hook, not the system's event:
+    // another set's die, or DSN's own, can have a DDB special effect.
+    Hooks.on("diceSoNiceDiceDespawn", ({ dice }) => {
+      stopParticles(dice);
+      removeResultLabel(dice);
+    });
+    // Safety net for particles and labels left behind when the removal wrappers are switched off.
+    Hooks.on("diceSoNiceRollStart", () => sweep(game.dice3d?.box?.scene));
     log.info(`registered ${chosen.length} of ${data.listed ?? data.sets.length} DDB dice sets (${colliders.count} dice colliders)`);
     // Compile the chosen sets' shaders now rather than on their first roll (warmup.mjs).
     warmDice(dice3d, (id) => registry.has(id)).catch((err) => log.debug("shader warm-up failed", err));

@@ -22,8 +22,9 @@
 // copy of the die's material class with its whole shader replaced.
 
 import { compileCustomShader } from "./custom-shader.mjs";
+import { ddbValue } from "./effects.mjs";
 import { DDB_TO_DSN_SCALE } from "./layouts.mjs";
-import { addTick, markBusy, detach, LOOP_SECONDS } from "./ticker.mjs";
+import { addTick, markBusy, detach, hasLeft, isShown, LOOP_SECONDS } from "./ticker.mjs";
 import { TUNING } from "./material.mjs";
 import { log } from "./log.mjs";
 
@@ -347,10 +348,11 @@ class Emitter {
   }
 
   update(delta) {
-    if (!this.die.parent) {
+    if (hasLeft(this.die)) {
       this.dispose();
       return false;
     }
+    if (!this.local) this.mesh.visible = isShown(this.die); // it stands in the scene, not under the die
     delta = Math.min(delta, 0.1); // DSN's first frame after a pause can report seconds
     this.seconds += delta;
     if (this.seconds > LOOP_SECONDS) this.emitting = false;
@@ -465,9 +467,10 @@ export async function playParticles(
   { unit, time = null, three: given = null } = {},
 ) {
   const running = (dicemesh.userData.ddbParticles ??= []);
+  const shown = ddbValue(info.die, value);
   for (const em of running) if (em.entry.stop.some((t) => triggers.includes(t))) em.stop();
   for (const entry of info.particles ?? []) {
-    if (!triggers.includes(entry.trigger) || (entry.value !== undefined && entry.value !== value)) continue;
+    if (!triggers.includes(entry.trigger) || (entry.value !== undefined && entry.value !== shown)) continue;
     if (running.some((em) => em.entry === entry && !em.done && em.emitting)) continue;
     try {
       const p = await loadSystem(entry.url);
@@ -476,7 +479,7 @@ export async function playParticles(
       const three = given ?? threeFrom(dicemesh);
       if (!three) continue;
       // The die may have left while the system loaded.
-      if (!dicemesh.parent) continue;
+      if (hasLeft(dicemesh)) continue;
       const em = new Emitter(dicemesh, p, entry, bank, three, custom, unit, time);
       if (!entry.loop && !(p.targetStopDuration > 0)) {
         em.p = { ...p, targetStopDuration: Math.max(p.maxLifeTime ?? 1, 1) };
@@ -509,7 +512,9 @@ export function stopParticles(dicemesh) {
 export function sweepParticles(scene) {
   const stale = [];
   scene?.traverse((o) => {
-    if (o.name?.startsWith("ddbParticles:") && !o.userData.ddbEmitter?.die?.parent) stale.push(o);
+    if (!o.name?.startsWith("ddbParticles:")) return;
+    const die = o.userData.ddbEmitter?.die;
+    if (!die || hasLeft(die)) stale.push(o);
   });
   for (const o of stale) o.userData.ddbEmitter?.dispose();
 }

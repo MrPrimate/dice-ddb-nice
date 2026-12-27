@@ -1,6 +1,6 @@
 {
   "name": "dice-ddb-nice",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Standalone Foundry VTT module for rolling downloaded D&D Beyond dice sets in any game system.",
   "author": "MrPrimate",
   "private": true,

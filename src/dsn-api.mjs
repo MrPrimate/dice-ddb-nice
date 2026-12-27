@@ -4,7 +4,15 @@
 // It must stay a native browser import of the runtime URL: @vite-ignore tells the host's bundler
 // not to try to resolve it.
 
+import { versionAtLeast } from "./config.mjs";
+
 export const DSN = { DiceSystem: null, DiceSFX: null };
+
+/**
+ * Whether Dice So Nice is at least this version. Only for what it does not let us look for (the
+ * files it ships); otherwise test for the method or property itself.
+ */
+export const dsnAtLeast = (version) => versionAtLeast(game.modules.get("dice-so-nice")?.version, version);
 
 let loading = null;
 /** Imports Dice So Nice's api.js once; resolves to DSN. */

@@ -15,8 +15,8 @@
 //   removal ones, and every animation started fires its own name as a trigger for the die and all
 //   its siblings (LEGO's tiles start their scenery this way, Spelljammer's ships their sounds).
 //
-// DSN does not export three; the animation classes come from the copy DSN ships next to its
-// bundle (libs/three.core.min.js, same release). They only drive properties of DSN's objects.
+// DSN does not export three; the animation classes come from the copy it ships in libs/ (see
+// threeAnimation). They only drive properties of DSN's objects.
 //
 // Another renderer (Polyhedron, polyhedron-effects.mjs) passes its own three, glTF loader,
 // shader hook and the frame of the die's model in its die (see attachSiblings).
@@ -31,6 +31,7 @@ import { cloneMaterial, loadAnimationGroup, expandAnimations, playSound, ddbValu
 import { deepMerge } from "./manifest.mjs";
 import { addTick, detach } from "./ticker.mjs";
 import { cloneScene } from "./model-prep.mjs";
+import { dsnAtLeast } from "./dsn-api.mjs";
 
 import { getSetting } from "./config.mjs";
 import { log } from "./log.mjs";
@@ -41,9 +42,12 @@ const TAG = "ddbTargetId";
 export const OWN = "ddbSiblings";
 export const SFX = "ddbSfxSiblings";
 
-// three's animation classes, from DSN's shipped copy (loaded once, when first needed). That copy
-// would warn about a second three instance; it is the same release and shares no state with
-// DSN's bundle beyond the objects handed to it. @vite-ignore: a native import, see dsn-api.mjs.
+// three's animation classes, from DSN's shipped copy (loaded once, when first needed). From DSN 7
+// that is the three DSN itself runs on. DSN 6 bundles its own, and ships three in two files of
+// which only the core is needed: that copy would warn about a second three instance, but it is the
+// same release and shares no state with DSN's bundle beyond the objects handed to it.
+// @vite-ignore: a native import, see dsn-api.mjs.
+const threeFile = () => (dsnAtLeast("7") ? "three.module.min.js" : "three.core.min.js");
 let threePromise = null;
 export function threeAnimation() {
   return (threePromise ??= (async () => {
@@ -51,7 +55,7 @@ export function threeAnimation() {
     delete window.__THREE__;
     try {
       return await import(
-        /* @vite-ignore */ foundry.utils.getRoute("modules/dice-so-nice/libs/three.core.min.js")
+        /* @vite-ignore */ foundry.utils.getRoute(`modules/dice-so-nice/libs/${threeFile()}`)
       );
     } finally {
       if (had !== undefined) window.__THREE__ = had;

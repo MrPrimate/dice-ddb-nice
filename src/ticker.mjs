@@ -3,6 +3,8 @@
 // mixer). Several DDB things want frames on the same die (material animations, particles), so
 // they share one mixer here; it is removed once nothing is left, so DSN can stop rendering.
 
+import { photosensitive } from "./config.mjs";
+
 // Looping DDB effects (material animations, glTF clips, particle emission) stop after this many
 // seconds, so DSN can stop rendering persistent dice.
 export const LOOP_SECONDS = 30;
@@ -28,6 +30,7 @@ export function addTick(dicemesh, fn) {
         if (!t.fns.size) {
           dicemesh.mixer = base;
           delete dicemesh.userData.ddbTicker;
+          letRest();
         }
       },
     };
@@ -38,6 +41,35 @@ export function addTick(dicemesh, fn) {
   const scene = game.dice3d?.box?.diceScene;
   if (scene) scene.animatedDiceDetected = true;
 }
+
+/**
+ * Lets DSN 7 stop drawing once a die's last tick is done: it looks for animated dice as a throw
+ * ends, when they still run, and keeps to that (DSN 6's loop draws on until the dice are cleared).
+ * Only in photosensitive mode, where a settled die holds still: otherwise the sets' materials go on
+ * moving.
+ */
+function letRest() {
+  const scene = game.dice3d?.box?.diceScene;
+  if (!scene?.animatedDiceDetected || !photosensitive()) return;
+  let moving = false;
+  scene.scene.traverse((o) => {
+    const materials = [o.material].flat();
+    moving ||= !!(o.mixer || o.userData?.animated || materials.some((m) => m?.mixer || m?.userData?.animated));
+  });
+  scene.animatedDiceDetected = moving;
+}
+
+/**
+ * Whether a die has left the table. DSN takes a die away with the group it stands in, so the die
+ * keeps its parent and the group loses its own; DSN 7 also says so on the die itself.
+ */
+export function hasLeft(dicemesh) {
+  const group = dicemesh.parent;
+  return !group || (group.type !== "Scene" && !group.parent) || dicemesh.die?.onBoard === false;
+}
+
+/** Whether a die is shown: DSN hides other players' persistent dice through the group they stand in. */
+export const isShown = (dicemesh) => dicemesh.parent?.visible !== false;
 
 /**
  * Takes an object out of DSN's scene once the current frame is done. DSN updates mixers (and so

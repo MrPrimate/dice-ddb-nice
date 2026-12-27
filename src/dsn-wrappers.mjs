@@ -7,12 +7,13 @@
 // instances (game.dice3d, its box and the box's sound manager all exist by diceSoNiceReady).
 // A feature with no wraps (holdForAnimations, removalBeforeFade) is a switch only, read where it is
 // used: both run as a DSN special effect (sfx.mjs), which DSN waits for before it hides a roll.
+// A feature a newer DSN has a public API for uses that instead of its wraps (`publicApi`).
 //
 // Everything else uses DSN's public API (DiceSystem and its events, addSystem, addDicePreset,
 // addDiceShape, DiceSFX/addSFXMode) or three.js's own hooks on our own objects.
 
 import { playSound, playTriggerSounds, removalTriggersFor } from "./effects.mjs";
-import { expectedValue } from "./verify.mjs";
+import { expectedValue, isGhost } from "./verify.mjs";
 import { HOST, registerSetting, getSetting, setSetting } from "./config.mjs";
 import { log } from "./log.mjs";
 
@@ -25,7 +26,8 @@ const SOUND_MANAGER = "game.dice3d.box.soundManager.constructor.prototype";
 /**
  * Features in the order the settings menu shows them. `risk` is a best guess at how likely a Dice
  * So Nice update is to break the feature (low: ordinary methods, always calls DSN's own; high:
- * private methods and fields). `wraps`: [target, libWrapper type, display name].
+ * private methods and fields). `wraps`: [target, libWrapper type, display name]. `publicApi`:
+ * whether this DSN has a public API for the feature, and what the settings menu says instead then.
  */
 export const FEATURES = [
   {
@@ -40,12 +42,18 @@ export const FEATURES = [
       [`${SOUND_MANAGER}.generateCollisionSounds`, "WRAPPER", "SoundManager#generateCollisionSounds"],
       [`${SOUND_MANAGER}.playAudioSprite`, "MIXED", "SoundManager#playAudioSprite"],
     ],
+    publicApi: {
+      available: () => typeof game.dice3d?.addImpactSounds === "function",
+      hint: "Dice hitting each other or the table play the set's own hit sounds (metal, wood, glass) instead of Dice So Nice's plastic and table ones. Dice already on the table keep the sounds they were made with.",
+      riskNote: "Changes no Dice So Nice method: the sounds are registered through its public API.",
+      uses: "Dice So Nice impact sounds (addImpactSounds, setImpactSounds)",
+    },
   },
   {
     id: "removalEffects",
     name: "Removal effects and sounds",
     hint: "When Dice So Nice clears the dice, D&D Beyond's dieRemoved sounds, particles and animations play (dissolves, Themberchaud's melt) and looping particles stop.",
-    off: "Dice vanish the Dice So Nice way. Leftover particles are swept up at the next roll.",
+    off: "Dice vanish the Dice So Nice way. Leftover particles and result labels are swept up at the next roll.",
     risk: "medium",
     riskNote:
       "Wraps the dice box's clear and fade-out methods, which are not part of Dice So Nice's documented API. Always calls them.",
@@ -80,6 +88,16 @@ export const FEATURES = [
 
 export const RISK_LABELS = { low: "Low", medium: "Medium", high: "High" };
 
+/** Whether a feature runs through DSN's public API here, not through its wraps. */
+const usesPublicApi = (feature) => !!feature.publicApi?.available();
+const wrapsOf = (feature) => (usesPublicApi(feature) ? [] : feature.wraps);
+
+/** A feature as the settings menu shows it on this Dice So Nice. */
+export function describeFeature(feature) {
+  const { hint, riskNote, uses } = { ...feature, ...(usesPublicApi(feature) ? feature.publicApi : {}) };
+  return { ...feature, hint, riskNote, uses, wraps: wrapsOf(feature) };
+}
+
 export function registerFeatureSetting(onChange) {
   // Feature id -> on/off. Missing ids are on (the module's full behaviour).
   registerSetting(SETTING, {
@@ -113,8 +131,9 @@ export const integrationInstalled = () => ctx !== null;
 /** Registers the wrappers of every enabled feature and unregisters the rest. */
 export function syncWrappers() {
   if (!ctx) return;
+  for (const entry of ctx.registry.values()) applyImpactSounds(entry);
   if (!globalThis.libWrapper) {
-    log.error("libWrapper is not active: Dice So Nice integration features are off");
+    log.error("libWrapper is not active: the features that change Dice So Nice's methods are off");
     return;
   }
   for (const feature of FEATURES) {
@@ -124,7 +143,7 @@ export function syncWrappers() {
       const fns = WRAPPERS[feature.id] ?? {};
       const done = [];
       try {
-        for (const [target, type] of feature.wraps) {
+        for (const [target, type] of wrapsOf(feature)) {
           libWrapper.register(HOST.moduleId, target, fns[target.split(".").pop()], type);
           done.push(target);
         }
@@ -141,10 +160,32 @@ export function syncWrappers() {
   }
 }
 
+/**
+ * Registers a set's hit sounds as DSN impact sounds (DSN 7; before it, the collisionSounds
+ * wrappers play them). DSN fetches and decodes a set's sounds as it is registered, so this is
+ * called when one of the set's models loads, not for every set at start. entry: the registry's.
+ */
+export function registerImpactSounds(dice3d, id, entry) {
+  if (entry.impactSounds || typeof dice3d?.addImpactSounds !== "function") return;
+  const urls = new Set([...entry.infos.values()].flatMap((info) => info.collisionSounds ?? []));
+  if (!urls.size) return;
+  const sounds = [...urls].map((src) => ({ src }));
+  // On DDB every bounce plays them, on the table too.
+  dice3d.addImpactSounds({ id, dice: sounds, table: sounds });
+  entry.impactSounds = id;
+  applyImpactSounds(entry);
+}
+
+/** Gives a set's dice its impact sounds, or DSN's own when the feature is off. DSN reads it as it makes a die. */
+const applyImpactSounds = (entry) => {
+  if (entry.impactSounds) entry.system.setImpactSounds(featureEnabled("collisionSounds") ? entry.impactSounds : null);
+};
+
 /** Ids of the features whose wrappers are registered on this client. */
 export const activeFeatures = () => [...registered.keys()];
 
-const infoFor = (mesh) => ctx.registry.get(mesh?.userData?.system)?.infos.get(mesh?.notation?.type);
+const infoFor = (mesh) =>
+  isGhost(mesh) ? undefined : ctx.registry.get(mesh?.userData?.system)?.infos.get(mesh?.notation?.type);
 // DSN's box setup can make a new throw engine: always read the current one.
 const throwEngine = () => game.dice3d?.box?.throwEngine;
 const liveDice = () => [...(throwEngine()?.diceList ?? []), ...(throwEngine()?.deadDiceList ?? [])];
@@ -186,6 +227,7 @@ function clearingWrapper(wrapped, ...args) {
 }
 
 const WRAPPERS = {
+  // DSN 6 only (see publicApi above).
   collisionSounds: {
     // DSN works out a throw's collision sounds once, after simulating it (one [source, sprite,
     // strength] per physics step), and plays them during playback. Collisions carry only the die

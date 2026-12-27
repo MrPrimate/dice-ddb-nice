@@ -9,9 +9,10 @@
 // floats above the die (world up) facing the screen. Shown fully at once (DDB fades it in).
 
 import { DDB_TO_DSN_SCALE } from "./layouts.mjs";
-import { addTick, detach } from "./ticker.mjs";
+import { addTick, detach, hasLeft, isShown } from "./ticker.mjs";
 import { TUNING } from "./material.mjs";
 
+const LABEL = "ddbResultLabel";
 const planes = new Map(); // model URL -> Promise<{ width, height, lift, uv: [u0, v0, u1, v1] } | null>
 
 // Plane quad from the sibling glTF (one node, one quad): size and height in DDB units, and its UVs.
@@ -54,14 +55,21 @@ function loadPlane(url) {
   return planes.get(url);
 }
 
-// Atlas window for a value: [u0, v0] (top-left in glTF UVs, v down) and the cell size.
-function cell(value, d100) {
+/**
+ * The value a die's label shows, as DSN gives it: a d100's is its tens digit, 1..10 with 10 for 00.
+ * A d10 is 0 as the units of a percentile roll and 10 on its own, and the atlas has a cell for both.
+ */
+export function labelValue(dicemesh, d100) {
+  const v = parseInt(dicemesh.forcedResult ?? dicemesh.result);
+  return d100 && v === 0 ? 10 : v;
+}
+
+/**
+ * Atlas window for a label's value (labelValue): [u0, v0] (top-left in glTF UVs, v down) and the cell size.
+ */
+export function labelCell(value, d100) {
   const w = 0.2, h = 0.25;
-  if (d100) {
-    const i = value === 100 ? 9 : value / 10 - 1;
-    return [(i % 5) * w, Math.floor(i / 5) * h, w, h];
-  }
-  if (value <= 5) return [(value + 0.5) / 6 - w / 2, 0, w, h]; // first row: 0..5 in six columns
+  if (!d100 && value <= 5) return [(value + 0.5) / 6 - w / 2, 0, w, h]; // first row: 0..5 in six columns
   const i = value - 1;
   return [(i % 5) * w, Math.floor(i / 5) * h, w, h];
 }
@@ -93,11 +101,13 @@ void main() {
 }`;
 
 /** Shows the result label on a settled die if its set has one. info = dieInfo(), bank = TextureBank. */
-export async function showResultLabel(dicemesh, info, bank, value) {
+export async function showResultLabel(dicemesh, info, bank) {
   const spec = info.resultLabel;
-  if (!spec || !value) return;
+  if (!spec) return;
+  const value = labelValue(dicemesh, spec.d100);
+  if (Number.isNaN(value)) return;
   const plane = await loadPlane(spec.modelUrl);
-  if (!plane || !dicemesh.parent) return;
+  if (!plane || hasLeft(dicemesh)) return;
   let mesh = null;
   dicemesh.traverse((o) => {
     if (!mesh && o.isMesh && o.geometry && o.material) mesh = o;
@@ -115,7 +125,7 @@ export async function showResultLabel(dicemesh, info, bank, value) {
   const Attr = geometry.attributes.position.constructor;
   geometry.setAttribute("pCorner", new Attr(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
-  const [u, v, w, h] = cell(value, spec.d100);
+  const [u, v, w, h] = labelCell(value, spec.d100);
   const uniforms = {
     uColor: { value: null }, uAlpha: { value: null }, uOpacity: { value: 0 },
     uSize: { value: [0, 0] }, uWindow: { value: [u, v, w, h] },
@@ -129,7 +139,8 @@ export async function showResultLabel(dicemesh, info, bank, value) {
   material.customProgramCacheKey = () => "ddbResultLabel";
   Object.assign(material, { transparent: true, depthWrite: false, depthTest: false, toneMapped: false });
   const label = new mesh.constructor(geometry, material);
-  label.name = "ddbResultLabel";
+  label.name = LABEL;
+  label.ddbDie = dicemesh; // not in userData, which three copies as JSON: the die holds the label
   label.frustumCulled = false;
   label.renderOrder = 20;
   let scene = dicemesh;
@@ -145,27 +156,31 @@ export async function showResultLabel(dicemesh, info, bank, value) {
     ready = true;
   });
 
-  // Follow the die (world position, world up).
+  // Follow the die (world position, world up), as it is drawn: a persistent die can be dragged long
+  // after it settled. Its result is over once it is thrown again.
   const Vector3 = dicemesh.position.constructor;
   const p = new Vector3();
-  let t = 0;
-  addTick(dicemesh, (delta) => {
-    if (!dicemesh.parent || dicemesh.userData.ddbResultLabel !== label) {
-      detach(label);
-      return false;
-    }
+  label.onBeforeRender = () => {
     // DDB fades the label in over 20 frames; DSN may stop rendering a settled roll before that,
-    // so it is shown at once and kept for a few frames.
-    t += Math.min(delta, 0.1);
-    uniforms.uOpacity.value = 1;
+    // so it is shown at once.
+    uniforms.uOpacity.value = dicemesh.persistentThrow || hasLeft(dicemesh) || !isShown(dicemesh) ? 0 : 1;
     dicemesh.updateWorldMatrix(true, false);
     const e = dicemesh.matrixWorld.elements;
     const unit = Math.hypot(e[0], e[1], e[2]) * DDB_TO_DSN_SCALE; // world units per DDB unit
     dicemesh.getWorldPosition(p);
     label.position.set(p.x, p.y + plane.lift * unit, p.z);
+    label.updateMatrixWorld(true);
     uniforms.uSize.value = [plane.width * unit * TUNING.resultLabelSize, plane.height * unit * TUNING.resultLabelSize];
-    if (!ready) t = 0;
-    return t < 0.5; // settled dice do not move: a few frames once the atlas is in
+  };
+  // Keeps DSN drawing until the atlas is in, and a few frames more.
+  let t = 0;
+  addTick(dicemesh, (delta) => {
+    if (hasLeft(dicemesh) || dicemesh.userData.ddbResultLabel !== label) {
+      detach(label);
+      return false;
+    }
+    t = ready ? t + Math.min(delta, 0.1) : 0;
+    return t < 0.5;
   });
 }
 
@@ -177,4 +192,13 @@ export function removeResultLabel(dicemesh) {
     old.material.dispose();
   }
   delete dicemesh.userData.ddbResultLabel;
+}
+
+/** Removes labels whose die is gone (safety net after Dice So Nice clears the scene). */
+export function sweepResultLabels(scene) {
+  const stale = [];
+  scene?.traverse((o) => {
+    if (o.name === LABEL && hasLeft(o.ddbDie)) stale.push(o.ddbDie);
+  });
+  for (const die of stale) removeResultLabel(die);
 }

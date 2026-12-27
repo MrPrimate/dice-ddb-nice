@@ -20,6 +20,7 @@
 import { DDB_TO_DSN_SCALE } from "./layouts.mjs";
 import { SIMPLEX_GLSL } from "./node-material.mjs";
 import { markBusy } from "./ticker.mjs";
+import { photosensitive } from "./config.mjs";
 import { log } from "./log.mjs";
 
 const LUMA = "vec3(0.2126, 0.7152, 0.0722)";
@@ -62,8 +63,8 @@ export const TUNING = {
   // DDB's tray lights its dice with the environment plus a white ambient light (1) and a white
   // directional light (1) at (10, 10, 20) (z up). DSN's scene has a hemisphere light (1.5) and a
   // faint warm directional light; they are shared by every die, so DDB materials swap them in
-  // the shader: DDB's ambient and sun added, DSN's hemisphere and sun (read from the scene on
-  // each roll, syncLights) taken back out.
+  // the shader: DDB's ambient and sun added, DSN's hemisphere and sun taken back out as the shader
+  // gets them (DSN draws dice in several scenes, and dims the board's with the canvas darkness).
   ddbLights: true,
   // DDB's tray dissolves a die as it is removed: pixels whose dissolveTexture value is below a
   // value rising 1 per second are discarded (startDissolve). Sets with a dissolveTexture.
@@ -72,8 +73,9 @@ export const TUNING = {
   // clearCoatTexture, clearCoatBumpTexture, and the clearCoat { intensity, roughness, bumpTexture }
   // block). Needs MeshPhysicalMaterial (physicalFor).
   clearcoat: true,
-  // DSN renders with ACES tone mapping, which darkens and desaturates DDB's colours (Babylon's tray
-  // uses none). Set from the client setting "toneMapping" at init; false = DDB dice skip it.
+  // DSN's tone mapping (ACES, Neutral from DSN 7) darkens and desaturates DDB's colours (Babylon's
+  // tray uses none). Set from the client setting "toneMapping" at init; false = DDB dice skip it,
+  // and take it back out where DSN tone maps its whole image (undoToneMapping).
   toneMapped: false,
   // DDB's three.js tray lifts emissive light toward luminance 1 and blooms
   // whatever ends brighter than 0.99, after holding non-emissive light just under that. The lift
@@ -1085,8 +1087,7 @@ const timeUniform = (spec) => spec.uniforms.find((u) => u.name === "iGlobalTime"
  */
 export function resultTop(shape, type, value) {
   if (!shape?.faceInfo || !value) return null;
-  const face = type === "d100" ? (value >= 10 ? value / 10 : value) || 10 : value;
-  const f = shape.faceInfo.find((fi) => fi.value === face);
+  const f = shape.faceInfo.find((fi) => fi.value === value); // a d100's faces are 1..10, as its value
   if (!f) return null;
   const n = f.normal, l = Math.hypot(...n) || 1;
   return type === "d4" ? n.map((x) => -x / l) : n.map((x) => x / l);
@@ -1103,7 +1104,7 @@ export function setDieResult(dicemesh, value, own, top = null) {
     if (numbers) {
       const m = own(o);
       setDdbUniform(m, "numberEvent", "ddbNumberEvent", { value: 2 });
-      setDdbUniform(m, "numberEventTime", "ddbNumberEventTime", { value: game.dice3d?.uniforms?.time?.value ?? 0 });
+      setDdbUniform(m, "numberEventTime", "ddbNumberEventTime", { value: settledAt() });
       setDdbUniform(m, "numberTop", "ddbNumberTop", { value: top });
     }
     const pe = o.isMesh && o.material?.userData?.ddb?.procUniforms;
@@ -1116,10 +1117,9 @@ export function setDieResult(dicemesh, value, own, top = null) {
       const key = Object.keys(pe).find((k) => k.endsWith(`_${name}`));
       if (key) ddb.procUniforms[key] = { value: v };
     };
-    const type = dicemesh.notation?.type;
-    set("dieValue", type === "d100" ? (value / 10 || 10) : value);
+    set("dieValue", value); // a d100's is 1..10, as DSN gives its tens digit
     set("lastEvent", 2);
-    set("lastEventTime", game.dice3d?.uniforms?.time?.value ?? 0);
+    set("lastEventTime", settledAt());
     m.userData = { ...m.userData, ddb };
     m.needsUpdate = true;
   });
@@ -1172,28 +1172,10 @@ export const LIGHTS = {
   ddbAmbient: { value: [1, 1, 1] },
   ddbSunDir: { value: normalise([10, 20, -10]) }, // DDB's (10, 10, 20), z up -> DSN's y up, -z screen up
   ddbSunColor: { value: [1, 1, 1] },
-  dsnHemiSky: { value: [0, 0, 0] },
-  dsnHemiGround: { value: [0, 0, 0] },
-  dsnHemiDir: { value: [0, 1, 0] },
-  dsnSunDir: { value: [0, 1, 0] },
-  dsnSunColor: { value: [0, 0, 0] },
 };
 function normalise(v) {
   const l = Math.hypot(...v) || 1;
   return v.map((x) => x / l);
-}
-
-/** Reads DSN's hemisphere and directional lights (they change with the canvas size and settings). */
-export function syncLights(diceScene) {
-  const hemi = diceScene?.light_amb, sun = diceScene?.light;
-  const rgb = (c, k) => (c ? [c.r * k, c.g * k, c.b * k] : [0, 0, 0]);
-  LIGHTS.dsnHemiSky.value = hemi?.isHemisphereLight ? rgb(hemi.color, hemi.intensity) : [0, 0, 0];
-  LIGHTS.dsnHemiGround.value = hemi?.isHemisphereLight ? rgb(hemi.groundColor, hemi.intensity) : [0, 0, 0];
-  if (hemi) LIGHTS.dsnHemiDir.value = normalise(hemi.position.toArray());
-  if (sun?.isDirectionalLight) {
-    LIGHTS.dsnSunColor.value = rgb(sun.color, sun.intensity);
-    LIGHTS.dsnSunDir.value = normalise(sun.position.toArray().map((x, i) => x - sun.target.position.toArray()[i]));
-  } else LIGHTS.dsnSunColor.value = [0, 0, 0];
 }
 
 // TUNING.emissiveBoost and bloomLevel as uniforms shared by every DDB material, so they can be
@@ -1217,6 +1199,12 @@ export function setDdbUniform(material, name, uniform, obj) {
 // (model-prep.mjs). Another renderer gives its own as userData.ddb.modelScale.
 const DSN_MODEL_SCALE = { value: DDB_TO_DSN_SCALE };
 
+// The clock in Foundry's photosensitive mode (changing it reloads the page): nothing swirls or
+// pulses, and a result's pulsing numbers (sin(1.5 t)) stay at their brightest.
+const STILL = { value: Math.PI / 3 };
+// When a die settled, for its shader. On the still clock it is long ago, so what fades in is in.
+const settledAt = () => (photosensitive() ? -1000 : (game.dice3d?.uniforms?.time?.value ?? 0));
+
 /**
  * DSN beforeShaderCompile callback: (shader, material) for this system's dice. userData.ddb may
  * carry modelScale and time uniforms for a renderer other than DSN (polyhedron-shader.mjs).
@@ -1225,7 +1213,7 @@ export function patchShader(shader, material) {
   const ddb = material.userData.ddb;
   if (!ddb) return;
   material.userData.ddbUniforms = shader.uniforms; // per material (three clones them), see setDdbUniform
-  const time = ddb.time ?? game.dice3d?.uniforms?.time ?? { value: 0 };
+  const time = ddb.time ?? (photosensitive() ? STILL : game.dice3d?.uniforms?.time) ?? { value: 0 };
   if (ddb.liquid) return patchLiquidShader(shader, ddb, time);
   if (ddb.blackHole) return patchBlackHoleShader(shader, ddb, time);
   if (ddb.spinny) return patchSpinnyShader(shader, ddb, time);
@@ -1363,11 +1351,6 @@ uniform float ddbBloomLevel;
 uniform vec3 ddbAmbient;
 uniform vec3 ddbSunDir;
 uniform vec3 ddbSunColor;
-uniform vec3 dsnHemiSky;
-uniform vec3 dsnHemiGround;
-uniform vec3 dsnHemiDir;
-uniform vec3 dsnSunDir;
-uniform vec3 dsnSunColor;
 uniform sampler2D ddbGlitterNoise;
 uniform sampler2D ddbGlitterPattern;
 uniform float ddbGlitterScale;
@@ -1533,16 +1516,20 @@ const LIGHTS_FRAGMENT = /* glsl */ `
 #ifdef DDB_LIGHTS
   {
     // DDB's ambient and sun in, DSN's hemisphere and sun out, through the material's own BRDF.
-    vec3 hemiDir = normalize((viewMatrix * vec4(dsnHemiDir, 0.0)).xyz);
-    irradiance += ddbAmbient - mix(dsnHemiGround, dsnHemiSky, 0.5 * dot(geometryNormal, hemiDir) + 0.5);
+    irradiance += ddbAmbient;
+#if NUM_HEMI_LIGHTS > 0
+    irradiance -= getHemisphereLightIrradiance(hemisphereLights[0], geometryNormal);
+#endif
     IncidentLight ddbLight;
     ddbLight.visible = true;
     ddbLight.direction = normalize((viewMatrix * vec4(ddbSunDir, 0.0)).xyz);
     ddbLight.color = ddbSunColor;
     RE_Direct(ddbLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-    ddbLight.direction = normalize((viewMatrix * vec4(dsnSunDir, 0.0)).xyz);
-    ddbLight.color = -dsnSunColor;
+#if NUM_DIR_LIGHTS > 0
+    ddbLight.direction = directionalLights[0].direction;
+    ddbLight.color = -directionalLights[0].color;
     RE_Direct(ddbLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+#endif
   }
 #endif
 #include <lights_fragment_end>`;
@@ -1607,6 +1594,67 @@ const ddbBloom = () => /* glsl */ `if (globalBloom > 0.5) {
   vec3 ddbLit = min(max(gl_FragColor.rgb - totalEmissiveRadiance, 0.0), 0.99) + totalEmissiveRadiance;
   gl_FragColor.rgb = ddbBloomLevel * ddbLit * smoothstep(${TUNING.bloomThreshold.toFixed(4)}, ${(TUNING.bloomThreshold + TUNING.bloomSmoothing).toFixed(4)}, dot(ddbLit, ${LUMA}));
 }`;
+
+// With realistic lighting, DSN 7 tone maps the board's finished image (three's Neutral curve, in
+// its gamma pass) instead of leaving it alone as DSN 6 does, so toneMapped = false no longer keeps
+// a material out of it: DDB's dark dice (Red Dragon, Purple Dragon Knights) turn black. Asked of
+// DSN's own pass, so another curve there is left alone.
+const dsnToneMapsImage = () =>
+  !!game.dice3d?.box?.diceScene?.constructor?.GAMMA_SHADER?.fragmentShader?.includes("NeutralToneMapping(");
+
+// 1 while three draws what lies behind a glass die (its transmission target, the only one with
+// mipmaps): the glass that samples it undoes the curve itself. Read as each material is drawn, by
+// one of DSN's renderers (the board's, the settings preview's, the dice editor's).
+const BEHIND_GLASS = {
+  get value() {
+    const renderers = Object.values(game.dice3d?.dice3dRenderers ?? {});
+    return renderers.some((r) => r?.getRenderTarget()?.texture.generateMipmaps) ? 1 : 0;
+  },
+};
+
+// The colour that curve turns into the one drawn: three's NeutralToneMapping solved backwards.
+// White is out of the curve's reach: 0.97 (252 of 255 on screen) needs an input of 2.4, and more
+// would bleed into the edges DSN smooths before the pass.
+const UNDO_NEUTRAL = /* glsl */ `
+vec3 ddbUndoNeutral(vec3 color) {
+  const float START = 0.8 - 0.04, DESATURATION = 0.15, D = 1.0 - START;
+  color = clamp(color, 0.0, 1.0);
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak >= START) {
+    float shown = min(peak, 0.97);
+    float before = D * D / (1.0 - shown) - D + START;
+    float grey = 1.0 - 1.0 / (DESATURATION * (before - shown) + 1.0);
+    color = max((min(color, shown) - shown * grey) / (1.0 - grey), 0.0) * before / shown;
+  }
+  float low = min(color.r, min(color.g, color.b));
+  return color + (low < 0.04 ? sqrt(low / 6.25) - low : 0.04);
+}`;
+
+/**
+ * Takes DSN's tone mapping back out of a material drawn by DSN, listed in the manifest or not (its
+ * last patch: it runs after the whole shader). The program's source must not depend on where it
+ * draws (DSN keeps a material's program by a hash of it), so the shader looks: linear output goes
+ * to the gamma pass, sRGB output straight to the canvas. The glow pass (globalBloom) keeps its
+ * colours.
+ */
+export function undoToneMapping(shader, material) {
+  if (material.toneMapped !== false || !dsnToneMapsImage()) return;
+  // The curve is taken out of the finished pixel once. A layer added to what is under it (Healing's
+  // glass, one/one) would bring a second share of its 0.04 offset, a premultiplied one its alpha's.
+  if (material.blending === 2 || material.blending === 5) return; // AdditiveBlending, CustomBlending
+  const share = material.premultipliedAlpha ? "gl_FragColor.a" : "1.0";
+  const glow = shader.fragmentShader.includes("uniform float globalBloom;") ? "globalBloom < 0.5 && " : "";
+  shader.uniforms.ddbBehindGlass = BEHIND_GLASS;
+  shader.fragmentShader = `${shader.fragmentShader.replace("void main() {", "void ddbMain() {")}
+uniform float ddbBehindGlass;
+${UNDO_NEUTRAL}
+void main() {
+  ddbMain();
+  if (${glow}ddbBehindGlass < 0.5 && linearToOutputTexel(vec4(0.5)).r < 0.6) {
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, ddbUndoNeutral(gl_FragColor.rgb), ${share});
+  }
+}`;
+}
 
 // DDB world units per model unit for node graphs (the potion liquid's level and colours depend
 // on it). A shared uniform, so it can be tuned live.
