@@ -85,12 +85,12 @@ jobs:
         uses: Ilshidur/action-discord@0.3.2
         with:
           args: "Dice DDB Nice! ${{ steps.meta.outputs.release_version }} has been published by our development Kobolds!"
-      - name: FoundryVTT AutoPublish
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skipFoundryPublish }}
-        uses: fjogeleit/http-request-action@v1
-        continue-on-error: true
-        with:
-          url: "https://foundryvtt.com/_api/packages/release_version/"
-          method: "POST"
-          customHeaders: '{"Content-Type": "application/json", "Authorization" : "${{ secrets.FOUNDRY_KEY }}"}'
-          data: '{"dry_run": false, "id": "dice-ddb-nice", "release": {"version": "${{ steps.meta.outputs.release_version }}", "manifest": "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.release_version }}/module.json", "notes": "https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md", "compatibility": {"minimum": "${{ steps.meta.outputs.compat_min }}", "verified": "${{ steps.meta.outputs.compat_verified }}", "maximum": "${{ steps.meta.outputs.compat_max }}"}}}'
+      # - name: FoundryVTT AutoPublish
+      #   if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skipFoundryPublish }}
+      #   uses: fjogeleit/http-request-action@v1
+      #   continue-on-error: true
+      #   with:
+      #     url: "https://foundryvtt.com/_api/packages/release_version/"
+      #     method: "POST"
+      #     customHeaders: '{"Content-Type": "application/json", "Authorization" : "${{ secrets.FOUNDRY_KEY }}"}'
+      #     data: '{"dry_run": false, "id": "dice-ddb-nice", "release": {"version": "${{ steps.meta.outputs.release_version }}", "manifest": "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.release_version }}/module.json", "notes": "https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md", "compatibility": {"minimum": "${{ steps.meta.outputs.compat_min }}", "verified": "${{ steps.meta.outputs.compat_verified }}", "maximum": "${{ steps.meta.outputs.compat_max }}"}}}'
